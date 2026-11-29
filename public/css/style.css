@@ -158,7 +158,7 @@ h2 { font-size: 17px; }
 .watch-head { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; flex-wrap: wrap; }
 .watch-head h1 { font-size: 20px; margin: 0; }
 .player-wrap { position: relative; aspect-ratio: 16/9; background: #000; border-radius: var(--r); overflow: hidden; margin-bottom: 12px; display: grid; place-items: center; }
-.player-wrap iframe { width: 100%; height: 100%; border: 0; }
+.player-wrap video { width: 100%; height: 100%; background: #000; }
 .player-status { color: var(--fg-3); padding: 24px; }
 .watch-nav, .server-bar { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
 .server-bar:empty { display: none; }
