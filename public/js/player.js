@@ -99,7 +99,11 @@ export async function mountPlayer(container, episodeId, { onMeta, signal, server
   } catch (err) {
     if (signal?.aborted) return null;
     clear(container);
-    container.append(errorState('Gagal memuat video', err.message, () => mountPlayer(container, episodeId, { onMeta, signal, serverBar, toolsBar })));
+    // 5xx dari proxy = sumber/penyedia video gagal. Episode yang baru rilis sering belum selesai diproses penyedia video.
+    const message = err.status >= 500
+      ? 'Video belum siap atau sumber sedang gangguan. Episode yang baru rilis sering belum selesai diproses; coba episode sebelumnya atau ulangi beberapa saat lagi.'
+      : err.message;
+    container.append(errorState('Gagal memuat video', message, () => mountPlayer(container, episodeId, { onMeta, signal, serverBar, toolsBar })));
     return null;
   }
 }

@@ -101,6 +101,12 @@ function slugFromHref(href) {
   try { return decodeURIComponent(last); } catch { return last; }
 }
 
+/** API mengirim item berupa URL string (versi lama) atau { url, title, poster }. */
+const urlOf = (item) => (typeof item === 'string' ? item : item && item.url);
+
+// Judul dan poster asli per slug anime, diisi tiap kali daftar anime dibaca. Dipakai juga untuk kartu episode.
+const known = new Map();
+
 /** "boku-no-hero-academia-season-7" -> "Boku No Hero Academia Season 7". API hanya memberi URL, jadi judul diambil dari slug. */
 function titleFromSlug(slug) {
   return String(slug || '').split('-').filter(Boolean).map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(' ');
@@ -126,21 +132,25 @@ export function episodeNumber(title) {
 // Katalog API kadang memuat tautan non-anime dari situs sumber (/anime/page/2/, /anime/feed/).
 const NOT_ANIME = new Set(['page', 'feed']);
 
-function normAnimeUrl(url) {
+function normAnimeUrl(item) {
+  const url = urlOf(item);
   const animeId = slugFromHref(url);
-  if (NOT_ANIME.has(animeId) || /\/anime\/page\//.test(String(url))) return null;
-  const title = titleFromSlug(animeId);
-  if (!animeId || isSpam(title)) return null;
-  return { title, animeId, episodeId: '', poster: null, status: null };
+  if (!animeId || NOT_ANIME.has(animeId) || /\/anime\/page\//.test(String(url))) return null;
+  const title = sanitizeText(item && item.title, 200) || titleFromSlug(animeId);
+  if (isSpam(title)) return null;
+  const poster = safeHttpsUrl(item && item.poster);
+  if (poster || !known.has(animeId)) known.set(animeId, { title, poster });
+  return { title, animeId, episodeId: '', poster: known.get(animeId).poster, status: null };
 }
 
-function normEpisodeCard(url) {
-  const episodeId = slugFromHref(url);
+function normEpisodeCard(item) {
+  const episodeId = slugFromHref(urlOf(item));
   const series = seriesSlugOf(episodeId) || episodeId.replace(/^nonton-/, '');
-  const title = titleFromSlug(series);
+  const info = known.get(series);
+  const title = (info && info.title) || titleFromSlug(series);
   if (!episodeId || isSpam(title)) return null;
   const number = slugEpisodeNumber(episodeId);
-  return { title, animeId: '', episodeId, poster: null, status: number ? `Eps ${number}` : null };
+  return { title, animeId: '', episodeId, poster: info ? info.poster : null, status: number ? `Eps ${number}` : null };
 }
 
 const listOf = (value) => (Array.isArray(value) ? value : []);
@@ -173,9 +183,10 @@ export async function getHome({ signal } = {}) {
   const hit = getCached('home');
   if (hit) return hit;
   const d = dataOf(await fetchJson('/catalog', { signal }), 'Beranda tidak tersedia');
+  const animeList = normList(d.anime, normAnimeUrl); // lebih dulu: mengisi judul/poster untuk kartu episode
   const sections = [
     { title: 'Episode Terbaru', list: normList(d.latest, normEpisodeCard) },
-    { title: 'Daftar Anime', list: normList(d.anime, normAnimeUrl) },
+    { title: 'Daftar Anime', list: animeList },
   ].filter((section) => section.list.length > 0);
   const res = { sections };
   if (sections.length) setCached('home', res);
@@ -198,7 +209,8 @@ export async function getAnimeDetail(id, { signal } = {}) {
   if (hit) return hit;
   const data = dataOf(await fetchJson(`/episodes/${encodeURIComponent(id)}`, { signal }), 'Detail tidak tersedia');
   const episodeList = listOf(data).map(normEpisodeItem).filter((e) => e.episodeId);
-  const res = { title: titleFromSlug(id), poster: null, synopsis: '', info: { status: '', skor: '' }, episodeList };
+  const info = known.get(id);
+  const res = { title: (info && info.title) || titleFromSlug(id), poster: info ? info.poster : null, synopsis: '', info: { status: '', skor: '' }, episodeList };
   if (episodeList.length) setCached(`a:${id}`, res);
   return res;
 }
@@ -216,7 +228,7 @@ export async function getEpisode(id, { signal } = {}) {
   const animeId = seriesSlugOf(id) || apiSeries;
   return {
     title: sanitizeText(d.title, 200),
-    seriesName: titleFromSlug(animeId),
+    seriesName: (known.get(animeId) && known.get(animeId).title) || titleFromSlug(animeId),
     animeId,
     episodeUrl: safeHttpsUrl(d.episodeUrl),
     sources,
@@ -244,7 +256,7 @@ export async function getDirectory({ signal } = {}) {
   const d = dataOf(await fetchJson('/catalog', { signal }), 'Daftar anime tidak tersedia');
   const items = normList(d.anime, normAnimeUrl).map((a) => {
     const first = a.title.charAt(0).toUpperCase();
-    return { animeId: a.animeId, title: a.title, letter: /[A-Z]/.test(first) ? first : '#' };
+    return { animeId: a.animeId, title: a.title, poster: a.poster, letter: /[A-Z]/.test(first) ? first : '#' };
   });
   if (!items.length) throw new ApiError('Katalog anime masih kosong, coba lagi sebentar lagi.', 404);
   const res = { items };
@@ -259,7 +271,7 @@ export async function getRelatedSeries(title, id, { signal } = {}) {
   let items = [];
   try {
     const dir = await getDirectory({ signal });
-    items = dir.items.filter((x) => x.animeId !== id && franchiseKey(x.title) === key).map((x) => ({ title: x.title, animeId: x.animeId, episodeId: '', poster: null, status: null }));
+    items = dir.items.filter((x) => x.animeId !== id && franchiseKey(x.title) === key).map((x) => ({ title: x.title, animeId: x.animeId, episodeId: '', poster: x.poster, status: null }));
   } catch (err) {
     if (signal?.aborted) throw err;
   }
