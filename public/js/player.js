@@ -1,35 +1,14 @@
-import { getEpisode, getServerUrl, safeHttpsUrl } from './api.js';
+import { getEpisode } from './api.js';
 import { el, clear, errorState } from './components.js';
-import { embedAllowed } from './safety.js';
-
-// Mode aman: tanpa allow-popups / allow-forms / allow-top-navigation, embed tidak bisa membuka tab atau mengalihkan halaman.
-const SANDBOX = 'allow-scripts allow-same-origin allow-presentation';
-
-// Host milik Google yang memang butuh akses penuh agar tombol play-nya jalan (lihat catatan di README).
-// Untuk host ini mode kompatibel (tanpa sandbox) dipakai otomatis.
-const COMPAT_HOSTS = /(^|\.)(blogger\.com|blogspot\.com|googlevideo\.com|googleusercontent\.com)$/i;
-
-function hostOf(url) {
-  try { return new URL(url).hostname; } catch { return ''; }
-}
-
-function frame(src, { compat }) {
-  return el('iframe', {
-    src,
-    title: 'Pemutar video',
-    allowfullscreen: true,
-    allow: 'autoplay; fullscreen; picture-in-picture; encrypted-media',
-    sandbox: compat ? null : SANDBOX,
-    referrerpolicy: 'strict-origin-when-cross-origin',
-  });
-}
 
 const status = (text) => el('p', { class: 'player-status' }, text);
+const MAX_NETWORK_RETRIES = 2;
 
 /**
- * Sumber, berurutan: stream default, URL embed yang ditemukan di payload episode, lalu id server
- * yang harus di-resolve lewat endpoint /server.
- * toolsBar: baris tombol "Mode kompatibel" + "Buka di tab baru" untuk kasus video tidak mau play.
+ * Memutar stream HLS dari API. hls.js (public/vendor/hls.min.js) dipakai di browser yang mendukung MSE;
+ * Safari/iOS memutar HLS langsung lewat <video>.
+ * Link stream dari API bertanda tangan dan bisa kedaluwarsa, jadi "Coba lagi" selalu mengambil stream baru.
+ * toolsBar: tombol kualitas dan tautan ke halaman sumber. serverBar: pilihan HD / SD bila keduanya ada.
  */
 export async function mountPlayer(container, episodeId, { onMeta, signal, serverBar, toolsBar } = {}) {
   clear(container);
@@ -37,86 +16,86 @@ export async function mountPlayer(container, episodeId, { onMeta, signal, server
   if (toolsBar) clear(toolsBar);
   container.append(status('Menyiapkan sumber video…'));
 
+  let hls = null;
+  const stop = () => { if (hls) { hls.destroy(); hls = null; } };
+  signal?.addEventListener('abort', stop, { once: true });
+
   try {
     const ep = await getEpisode(episodeId, { signal });
     if (signal?.aborted) return null;
     if (onMeta) onMeta(ep);
+    if (ep.sources.length === 0) throw new Error('Episode ini tidak memuat sumber video.');
 
-    // Hanya pemutar milik Google (Blogger, Drive, googlevideo) yang dipasang sebagai iframe. Pemutar pihak ketiga lain
-    // sering membawa iklan judi/popup dan tidak diizinkan oleh CSP; sumber seperti itu dilewati.
-    const sources = [];
-    let skipped = 0;
-    const add = (source) => {
-      if (source.url && !embedAllowed(source.url)) { skipped += 1; return; }
-      sources.push(source);
+    const retry = () => mountPlayer(container, episodeId, { onMeta, signal, serverBar, toolsBar });
+    const failed = (message) => {
+      stop();
+      if (toolsBar) clear(toolsBar);
+      container.replaceChildren(errorState('Video gagal dimuat', message, retry));
     };
-    if (ep.defaultStreamingUrl) add({ title: 'Utama', url: ep.defaultStreamingUrl });
-    ep.streams.forEach((s) => add({ title: s.title, url: s.url }));
-    ep.server.forEach((s) => add({ title: s.title, serverId: s.serverId }));
 
-    if (sources.length === 0) {
-      throw new Error(skipped
-        ? 'Server video episode ini ditolak karena bukan pemutar yang aman (bisa memuat iklan judi). Coba episode lain atau kabari support.'
-        : `Episode ini tidak memuat sumber video yang dikenali. Struktur data dari API: ${ep.shape || '(kosong)'}`);
-    }
-
-    const buttons = sources.map((source) => {
+    const buttons = ep.sources.map((source) => {
       const btn = el('button', { type: 'button', class: 'btn server-btn' }, source.title);
       btn.addEventListener('click', () => play(source, btn));
       return btn;
     });
-    const markActive = (btn) => buttons.forEach((b) => b.classList.toggle('btn-primary', b === btn));
     if (serverBar && buttons.length > 1) serverBar.append(...buttons);
 
-    let current = null; // { url, compat }
-
-    function renderTools() {
+    function renderTools(levels) {
       if (!toolsBar) return;
       clear(toolsBar);
-      if (!current) return;
-      const compatBtn = el('button', { type: 'button', class: current.compat ? 'btn btn-primary server-btn' : 'btn server-btn' }, `Mode kompatibel: ${current.compat ? 'ON' : 'OFF'}`);
-      compatBtn.addEventListener('click', () => {
-        current = { ...current, compat: !current.compat };
-        container.replaceChildren(frame(current.url, current));
-        renderTools();
-      });
-      const open = safeHttpsUrl(current.url);
-      toolsBar.append(el('span', { class: 'tools-label' }, 'Video tidak jalan?'), compatBtn);
-      if (open) toolsBar.append(el('a', { href: open, target: '_blank', rel: 'noopener noreferrer', class: 'btn server-btn' }, 'Buka di tab baru'));
-    }
-
-    function show(url) {
-      current = { url, compat: COMPAT_HOSTS.test(hostOf(url)) };
-      container.replaceChildren(frame(url, current));
-      renderTools();
-    }
-
-    async function play(source, btn) {
-      markActive(btn);
-      if (source.url) {
-        show(source.url);
-        return true;
+      if (levels && levels.length > 1) {
+        toolsBar.append(el('span', { class: 'tools-label' }, 'Kualitas'));
+        const choices = [{ label: 'Auto', index: -1 }, ...levels.map((l, index) => ({ label: l.height ? `${l.height}p` : `Level ${index + 1}`, index })).reverse()];
+        const quality = choices.map((c) => {
+          const btn = el('button', { type: 'button', class: c.index === -1 ? 'btn btn-primary server-btn' : 'btn server-btn' }, c.label);
+          btn.addEventListener('click', () => {
+            if (hls) hls.currentLevel = c.index;
+            quality.forEach((b) => b.classList.toggle('btn-primary', b === btn));
+          });
+          return btn;
+        });
+        toolsBar.append(...quality);
       }
-      container.replaceChildren(status(`Memuat ${source.title}…`));
-      try {
-        const url = await getServerUrl(source.serverId, { signal });
-        if (signal?.aborted) return false;
-        if (!embedAllowed(url)) throw new Error('Server ini ditolak karena bukan pemutar yang aman.');
-        show(url);
-        return true;
-      } catch (err) {
-        if (signal?.aborted) return false;
-        container.replaceChildren(errorState('Server ini gagal dimuat', `${err.message} Coba server lain.`, () => play(source, btn)));
-        return false;
+      if (ep.episodeUrl) toolsBar.append(el('a', { href: ep.episodeUrl, target: '_blank', rel: 'noopener noreferrer', class: 'btn server-btn' }, 'Buka di situs sumber'));
+    }
+
+    function play(source, btn) {
+      buttons.forEach((b) => b.classList.toggle('btn-primary', b === btn));
+      stop();
+      const video = el('video', { controls: true, playsinline: true, preload: 'metadata' });
+      container.replaceChildren(video);
+      renderTools(null);
+
+      const Hls = window.Hls;
+      if (Hls && Hls.isSupported()) {
+        let networkRetries = 0;
+        let mediaRecovered = false;
+        hls = new Hls();
+        hls.on(Hls.Events.MANIFEST_PARSED, (_event, data) => renderTools(data.levels));
+        hls.on(Hls.Events.ERROR, (_event, data) => {
+          if (!data.fatal) return;
+          if (data.type === Hls.ErrorTypes.NETWORK_ERROR && networkRetries < MAX_NETWORK_RETRIES) {
+            networkRetries += 1;
+            hls.startLoad();
+          } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR && !mediaRecovered) {
+            mediaRecovered = true;
+            hls.recoverMediaError();
+          } else {
+            failed('Video tidak bisa diputar. Link stream mungkin kedaluwarsa atau server video menolak permintaan.');
+          }
+        });
+        hls.loadSource(source.url);
+        hls.attachMedia(video);
+      } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
+        video.addEventListener('error', () => failed('Video tidak bisa diputar. Link stream mungkin kedaluwarsa atau server video menolak permintaan.'), { once: true });
+        video.src = source.url;
+      } else {
+        failed('Browser ini tidak mendukung pemutaran HLS.');
       }
     }
 
-    // Jalan terus ke sumber berikutnya sampai ada yang bisa di-embed.
-    for (let i = 0; i < sources.length; i++) {
-      if (await play(sources[i], buttons[i])) return { episode: ep };
-      if (signal?.aborted) return null;
-    }
-    throw new Error('Semua server untuk episode ini gagal dimuat.');
+    play(ep.sources[0], buttons[0]);
+    return { episode: ep };
   } catch (err) {
     if (signal?.aborted) return null;
     clear(container);

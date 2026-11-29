@@ -1,9 +1,9 @@
 import { register, setNotFound, start, navigate } from './router.js';
-import { getHome, getListPage, getDirectory, getAnimeDetail, getAnimeFallback, episodeNumber, parseEpisodeId, buildEpisodeList, findFirstEpisode, probeEpisodes, getRelatedSeries, searchWithAliases } from './api.js';
+import { getHome, getListPage, getDirectory, getAnimeDetail, episodeNumber, getRelatedSeries, searchWithAliases } from './api.js';
 import { mountPlayer } from './player.js';
 import { loadCollection, addToCollection, removeFromCollection, isInCollection, loadHistory, getProgress, getWatchedSet, recordWatch, removeHistory } from './storage.js';
 import { mountSocial } from './social.js';
-import { el, clear, animeCard, posterImage, skeletonGrid, emptyState, errorState, sectionHead, rowSection, noticeBar, catalogSection, SUPPORT_URL, SUPPORT_HANDLE } from './components.js';
+import { el, clear, animeCard, posterImage, skeletonGrid, emptyState, errorState, rowSection, noticeBar, catalogSection, SUPPORT_URL, SUPPORT_HANDLE } from './components.js';
 import { setPage } from './seo.js';
 import { icon } from './icons.js';
 
@@ -58,8 +58,8 @@ function heroSection(item) {
 
 /* HOME */
 const PAGED = [
-  { title: 'Sedang Tayang', kind: 'ongoing' },
-  { title: 'Selesai', kind: 'completed' },
+  { title: 'Episode Terbaru', kind: 'latest' },
+  { title: 'Daftar Anime', kind: 'list' },
 ];
 
 register('/', async ({ signal }) => {
@@ -86,7 +86,7 @@ register('/', async ({ signal }) => {
     const homeByTitle = new Map(data.sections.map((x) => [x.title, x.list]));
     const pending = [];
     for (const { title, kind } of PAGED) {
-      // Sumber tanpa daftar bertahap: pakai daftar dari beranda (satu halaman). Kalau itu juga kosong, bagian ini dibuang.
+      // Bila halaman pertama gagal dimuat langsung, pakai daftar katalog dari beranda. Kalau itu juga kosong, bagian ini dibuang.
       const loadPage = async (n) => {
         try { return await getListPage(kind, n, { signal }); } catch (err) {
           if (signal.aborted) throw err;
@@ -108,7 +108,6 @@ register('/', async ({ signal }) => {
       if (signal.aborted || container.querySelector('.grid .card:not([aria-hidden])')) return;
       container.append(errorState('Daftar anime belum bisa dimuat', `Sumber data sedang bermasalah. Coba lagi nanti atau kabari ${SUPPORT_HANDLE}.`, () => navigate('/', { replace: true })));
     });
-    if (data.sections.length === 0) container.append(emptyState('Belum ada data', 'Sumber tidak mengembalikan daftar anime.'));
   } catch (err) {
     if (signal.aborted) return;
     clear(container);
@@ -185,7 +184,7 @@ register('/search', async ({ search, signal: routeSignal }) => {
     if (timer) clearTimeout(timer);
     if (inflight) inflight.abort();
     const q = input.value.trim();
-    if (!q) return clear(results);
+    if (q.length < 2) return clear(results);
 
     timer = setTimeout(async () => {
       if (routeSignal.aborted) return;
@@ -217,16 +216,7 @@ register('/anime/:id', async ({ params, signal }) => {
   view.append(el('div', { class: 'state' }, 'Memuat detail…'));
 
   try {
-    let data;
-    try {
-      data = await getAnimeDetail(params.id, { signal });
-    } catch (err) {
-      // Upstream /anime/{slug} sering 404 untuk seri yang ada di /search: pakai data search + susun episode dari pola slug.
-      if (err.status !== 404) throw err;
-      data = await getAnimeFallback(params.id, { signal });
-      if (!data) throw err;
-      data.reason = err.message;
-    }
+    const data = await getAnimeDetail(params.id, { signal });
     if (signal.aborted) return;
     clear(view);
     setPage({
@@ -277,31 +267,9 @@ register('/anime/:id', async ({ params, signal }) => {
       }, done ? icon('check', { size: 14 }) : null, epLabel(ep.title))));
     };
     data.episodeList.forEach(addEpisode);
-    const note = el('p', { class: 'state-msg' });
 
-    if (data.episodeList.length > 0 || data.synthetic) {
-      right.append(el('h2', {}, 'Episode'), list, note);
-      if (data.synthetic) {
-        // Sumber tidak memberi daftar episode: tebak pola slug episode 1, lalu cek episode berurutan (tanpa nextEpisode).
-        note.textContent = 'Mencari daftar episode…';
-        let firstId = null;
-        const onItem = (ep) => {
-          addEpisode(ep);
-          firstId = firstId || ep.episodeId;
-          setStart([{ episodeId: firstId }]);
-          note.textContent = `${seenIds.size} episode ditemukan…`;
-        };
-        findFirstEpisode(params.id, { signal }).then(async (parts) => {
-          if (signal.aborted) return;
-          if (!parts) { note.textContent = 'Sumber belum memberi daftar episode untuk anime ini.'; return; }
-          const { more } = await probeEpisodes(parts, 1, { signal, onItem, max: 60 });
-          if (signal.aborted) return;
-          note.textContent = `${seenIds.size} episode ditemukan${more ? ' (menampilkan sebagian; buka episode terakhir untuk melihat yang lebih baru)' : ''}.`;
-        });
-      }
-    } else {
-      right.append(emptyState('Belum ada episode', `Sumber belum mencantumkan episode untuk anime ini. Struktur data dari API: ${data.shape || '(kosong)'}`));
-    }
+    if (data.episodeList.length > 0) right.append(el('h2', {}, 'Episode'), list);
+    else right.append(emptyState('Belum ada episode', 'Sumber belum mencantumkan episode untuk anime ini.'));
 
     wrap.append(left, right);
     view.append(wrap);
@@ -325,54 +293,38 @@ register('/anime/:id', async ({ params, signal }) => {
 async function fillWatchExtras({ ep, episodeId, nav, panel, signal }) {
   let detail = null;
   if (ep.animeId) {
-    try { detail = await getAnimeDetail(ep.animeId, { signal }); } catch { /* upstream sering 404: pakai daftar dari pola slug */ }
+    try { detail = await getAnimeDetail(ep.animeId, { signal }); } catch { /* daftar episode opsional: pemutar tetap jalan tanpanya */ }
   }
   if (signal.aborted) return;
 
-  let eps = detail ? detail.episodeList : [];
-  if (!eps.length && ep.episodeList?.length) eps = ep.episodeList; // daftar dari halaman episode (API terbaru)
-  const parts = parseEpisodeId(episodeId);
-  const synthetic = eps.length === 0 && !!parts;
-  if (synthetic) eps = buildEpisodeList(parts, Math.max(parts.num, 1));
-
+  const eps = detail ? detail.episodeList : [];
   const labelOf = () => epLabel(eps.find((e) => e.episodeId === episodeId)?.title || ep.title);
   if (ep.animeId) recordWatch({ animeId: ep.animeId, title: detail?.title || ep.seriesName || ep.title, poster: detail?.poster, episodeId, episodeLabel: labelOf() });
 
-  const paint = () => {
-    const idx = eps.findIndex((e) => e.episodeId === episodeId);
-    const prevId = idx > 0 ? eps[idx - 1].episodeId : ep.prevEpisode?.episodeId;
-    const nextId = idx >= 0 && idx < eps.length - 1 ? eps[idx + 1].episodeId : ep.nextEpisode?.episodeId;
+  const idx = eps.findIndex((e) => e.episodeId === episodeId);
+  const prevId = idx > 0 ? eps[idx - 1].episodeId : null;
+  const nextId = idx >= 0 && idx < eps.length - 1 ? eps[idx + 1].episodeId : null;
 
-    clear(nav);
-    if (prevId) nav.append(el('a', { href: `/watch/${encodeURIComponent(prevId)}`, class: 'btn btn-ghost', 'data-link': '' }, icon('arrow-left', { size: 16 }), 'Sebelumnya'));
-    if (ep.animeId) nav.append(el('a', { href: `/anime/${encodeURIComponent(ep.animeId)}`, class: 'btn btn-ghost', 'data-link': '' }, 'Semua episode'));
-    if (nextId) nav.append(el('a', { href: `/watch/${encodeURIComponent(nextId)}`, class: 'btn btn-primary', 'data-link': '' }, 'Selanjutnya', icon('arrow-right', { size: 16 })));
+  clear(nav);
+  if (prevId) nav.append(el('a', { href: `/watch/${encodeURIComponent(prevId)}`, class: 'btn btn-ghost', 'data-link': '' }, icon('arrow-left', { size: 16 }), 'Sebelumnya'));
+  if (ep.animeId) nav.append(el('a', { href: `/anime/${encodeURIComponent(ep.animeId)}`, class: 'btn btn-ghost', 'data-link': '' }, 'Semua episode'));
+  if (nextId) nav.append(el('a', { href: `/watch/${encodeURIComponent(nextId)}`, class: 'btn btn-primary', 'data-link': '' }, 'Selanjutnya', icon('arrow-right', { size: 16 })));
 
-    clear(panel);
-    if (!eps.length) return;
-    const watched = getWatchedSet(ep.animeId);
-    const list = el('ul', { class: 'episode-list' });
-    let currentLink = null;
-    eps.forEach((e) => {
-      const isCurrent = e.episodeId === episodeId;
-      const done = !isCurrent && watched.has(e.episodeId);
-      const a = el('a', { href: `/watch/${encodeURIComponent(e.episodeId)}`, 'data-link': '', title: e.title, class: [isCurrent ? 'current' : '', done ? 'watched' : ''].filter(Boolean).join(' ') || null, 'aria-current': isCurrent ? 'true' : null },
-        done ? icon('check', { size: 14 }) : null, epLabel(e.title));
-      if (isCurrent) currentLink = a;
-      list.append(el('li', { class: 'episode-item' }, a));
-    });
-    panel.append(el('h2', {}, 'Daftar Episode'), list);
-    if (currentLink) list.scrollTop = Math.max(0, currentLink.offsetTop - list.offsetTop - 8);
-  };
-  paint();
-
-  // Daftar dari pola hanya sampai episode ini: cek episode berikutnya (tidak bergantung pada tombol "selanjutnya").
-  if (synthetic) {
-    probeEpisodes(parts, parts.num + 1, {
-      signal, max: 24,
-      onItem: (item) => { if (!eps.some((e) => e.episodeId === item.episodeId)) { eps = [...eps, item]; if (!signal.aborted) paint(); } },
-    });
-  }
+  clear(panel);
+  if (!eps.length) return;
+  const watched = getWatchedSet(ep.animeId);
+  const list = el('ul', { class: 'episode-list' });
+  let currentLink = null;
+  eps.forEach((e) => {
+    const isCurrent = e.episodeId === episodeId;
+    const done = !isCurrent && watched.has(e.episodeId);
+    const a = el('a', { href: `/watch/${encodeURIComponent(e.episodeId)}`, 'data-link': '', title: e.title, class: [isCurrent ? 'current' : '', done ? 'watched' : ''].filter(Boolean).join(' ') || null, 'aria-current': isCurrent ? 'true' : null },
+      done ? icon('check', { size: 14 }) : null, epLabel(e.title));
+    if (isCurrent) currentLink = a;
+    list.append(el('li', { class: 'episode-item' }, a));
+  });
+  panel.append(el('h2', {}, 'Daftar Episode'), list);
+  if (currentLink) list.scrollTop = Math.max(0, currentLink.offsetTop - list.offsetTop - 8);
 }
 
 register('/watch/:id', async ({ params, signal }) => {

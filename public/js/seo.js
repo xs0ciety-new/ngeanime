@@ -5,7 +5,7 @@
 export const SITE_URL = 'https://ngeanime.web.id';
 export const SITE_NAME = 'KAKEMONO';
 const DEFAULT_TITLE = `${SITE_NAME} \u2014 Nonton Anime Subtitle Indonesia`;
-const DEFAULT_DESC = 'KAKEMONO oleh xs0cietyHUB: daftar anime ongoing dan completed, lengkap dengan daftar episode, riwayat tonton, dan koleksi pribadi.';
+const DEFAULT_DESC = 'KAKEMONO oleh xs0cietyHUB: daftar anime dan episode terbaru, lengkap dengan daftar episode, riwayat tonton, dan koleksi pribadi.';
 
 function ensure(selector, tag, attrs) {
   let node = document.head.querySelector(selector);
