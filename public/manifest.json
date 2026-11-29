@@ -1,0 +1,23 @@
+{
+  "name": "xs0cietyHUB — Anime Streaming",
+  "short_name": "xs0cietyHUB",
+  "description": "Anime streaming platform by xs0cietyHUB",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#141414",
+  "theme_color": "#141414",
+  "icons": [
+    {
+      "src": "/img/logo-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/img/logo-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    }
+  ]
+}
