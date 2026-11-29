@@ -56,7 +56,6 @@ export async function mountPlayer(container, episodeId, { onMeta, signal, server
         });
         toolsBar.append(...quality);
       }
-      if (ep.episodeUrl) toolsBar.append(el('a', { href: ep.episodeUrl, target: '_blank', rel: 'noopener noreferrer', class: 'btn server-btn' }, 'Buka di situs sumber'));
     }
 
     function play(source, btn) {
