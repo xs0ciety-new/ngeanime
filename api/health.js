@@ -2,13 +2,13 @@
 
 /**
  * GET /api/health?token=<HEALTH_TOKEN>
- * Owner-only diagnostic: asks every configured upstream for /<source>/home and reports status, latency,
+ * Owner-only diagnostic: asks every configured upstream for /api/v1/health and reports status, latency,
  * server header and a short body snippet. It names the upstream URLs, so it answers 404 unless HEALTH_TOKEN
  * is set in the environment and supplied (constant-time compare). Never publish the tokenised URL.
  */
 
 const crypto = require('crypto');
-const { bases, source, request, snippet } = require('./_upstream.js');
+const { bases, request, snippet } = require('./_upstream.js');
 
 function tokenMatches(supplied) {
   const expected = process.env.HEALTH_TOKEN;
@@ -30,10 +30,9 @@ module.exports = async function handler(req, res) {
     list.map(async (base) => {
       const started = Date.now();
       try {
-        const response = await request(`${base}/${source()}/home`);
+        const response = await request(`${base}/api/v1/health`);
         return {
           base,
-          source: source(),
           status: response.status,
           ms: Date.now() - started,
           contentType: response.headers.get('content-type'),
@@ -41,7 +40,7 @@ module.exports = async function handler(req, res) {
           snippet: await snippet(response),
         };
       } catch (err) {
-        return { base, source: source(), status: 0, ms: Date.now() - started, error: String((err && err.message) || err).slice(0, 160) };
+        return { base, status: 0, ms: Date.now() - started, error: String((err && err.message) || err).slice(0, 160) };
       }
     }),
   );

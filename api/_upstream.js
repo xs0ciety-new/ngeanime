@@ -1,22 +1,19 @@
 'use strict';
 
 /**
- * Shared upstream client. Files prefixed with "_" are not exposed as Vercel functions.
+ * Klien upstream bersama (ngeanime-api). File berawalan "_" tidak menjadi route Vercel.
  *
  * Env:
- *   ANIME_API_BASE         required. One or more https base URLs, comma separated, tried in order.
- *                          Deliberately has no default: a URL in source code leaks with the repository.
- *   ANIME_SOURCE           scraper route on the upstream API, default "otakudesu".
- *   UPSTREAM_API_KEY       optional. Sent as x-api-key; must equal API_KEY on the upstream API (anime-api) so only this app can use it.
- *   UPSTREAM_BYPASS_SECRET optional. Sent as x-vercel-protection-bypass so the upstream project can sit behind
- *                          Vercel Deployment Protection and refuse everyone except this app.
+ *   ANIME_API_BASE  wajib. Satu atau beberapa base URL https (pisah koma), dicoba berurutan, mis. https://api.ngeanime.web.id.
+ *                   Tanpa nilai bawaan supaya alamat itu tidak ikut bocor lewat repo. Akhiran "/api/v1" dibuang otomatis.
  *
- * fetchWithFallback returns { response, failures }; response is null when every base failed
- * (403/429/5xx/timeout). failures is for server logs only and must never be returned to clients.
+ * fetchWithFallback mengembalikan { response, failures }; response null bila semua base gagal (5xx/timeout).
+ * failures hanya untuk log server dan tidak boleh dikirim ke klien.
  */
 
 const TIMEOUT_MS = 12000;
-const RETRY_STATUS = new Set([403, 408, 425, 429, 500, 502, 503, 504]);
+// 429 sengaja tidak diulang: mengulang hanya menambah beban di rate limit upstream.
+const RETRY_STATUS = new Set([408, 425, 500, 502, 503, 504, 522, 523, 524, 530]);
 const USER_AGENT =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
 
@@ -25,22 +22,18 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 function bases() {
   return (process.env.ANIME_API_BASE || '')
     .split(',')
-    .map((b) => b.trim().replace(/\/+$/, ''))
+    .map((b) => b.trim().replace(/\/+$/, '').replace(/\/api\/v1$/i, ''))
     .filter((b) => /^https:\/\//i.test(b));
 }
 
-/** Which scraper route on the upstream API to use: otakudesu (default), oploverz, kuramanime, ... (the /api/otakudesu URL is only the proxy's path, not the source) */
-function source() {
-  return (process.env.ANIME_SOURCE || 'otakudesu').toLowerCase().replace(/[^a-z0-9-]/g, '') || 'otakudesu';
-}
-
-/** Short human-readable reason from an upstream error body (JSON message/statusMessage, or stripped text). */
+/** Alasan singkat dari body error upstream ({ error: { message } } atau teks biasa). */
 async function snippet(response) {
   try {
     const text = await response.text();
     try {
       const json = JSON.parse(text);
-      return String(json.message || json.statusMessage || '').replace(/\s+/g, ' ').trim().slice(0, 200);
+      const message = (json.error && json.error.message) || json.message || '';
+      return String(message).replace(/\s+/g, ' ').trim().slice(0, 200);
     } catch {
       return text.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 200);
     }
@@ -49,10 +42,8 @@ async function snippet(response) {
   }
 }
 
-async function request(url) {
-  const headers = { 'User-Agent': USER_AGENT, Accept: 'application/json, text/plain, */*', 'Accept-Language': 'id,en;q=0.8' };
-  if (process.env.UPSTREAM_BYPASS_SECRET) headers['x-vercel-protection-bypass'] = process.env.UPSTREAM_BYPASS_SECRET;
-  if (process.env.UPSTREAM_API_KEY) headers['x-api-key'] = process.env.UPSTREAM_API_KEY;
+function request(url) {
+  const headers = { 'User-Agent': USER_AGENT, Accept: 'application/json', 'Accept-Language': 'id,en;q=0.8' };
   return fetch(url, { headers, signal: AbortSignal.timeout(TIMEOUT_MS) });
 }
 
@@ -77,4 +68,4 @@ async function fetchWithFallback(suffix) {
   return { response: null, failures };
 }
 
-module.exports = { bases, source, fetchWithFallback, request, snippet, USER_AGENT };
+module.exports = { bases, fetchWithFallback, request, snippet };
