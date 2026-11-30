@@ -334,19 +334,15 @@ register('/watch/:id', async ({ params, signal }) => {
   clear(view);
   const head = el('div', { class: 'watch-head' }, el('a', { href: '/', class: 'btn btn-ghost', 'data-link': '' }, icon('arrow-left', { size: 16 }), 'Kembali'), el('h1', {}, 'Menonton'));
   const playerBox = el('div', { class: 'player-wrap' });
-  const serverBar = el('div', { class: 'server-bar' });
-  const toolsBar = el('div', { class: 'server-bar tools-bar' });
   const nav = el('div', { class: 'watch-nav' });
   const panel = el('section', { class: 'section episode-panel' });
   const social = el('section', { class: 'section social' });
-  view.append(head, playerBox, serverBar, toolsBar, nav, panel, social);
+  view.append(head, playerBox, nav, panel, social);
 
   mountSocial(social, params.id, { signal });
 
   await mountPlayer(playerBox, params.id, {
     signal,
-    serverBar,
-    toolsBar,
     onMeta: (ep) => {
       head.replaceChildren(el('a', { href: ep.animeId ? `/anime/${encodeURIComponent(ep.animeId)}` : '/', class: 'btn btn-ghost', 'data-link': '' }, icon('arrow-left', { size: 16 }), 'Kembali'), el('h1', {}, ep.title || 'Menonton'));
       setPage({ title: ep.title || 'Menonton', description: `Tonton ${ep.title || 'episode ini'}${ep.seriesName ? ` (${ep.seriesName})` : ''}.`, path: `/watch/${params.id}` });
